@@ -1,0 +1,5 @@
+{
+  "name": "claude-tps-meter",
+  "owner": { "name": "kurerere" },
+  "plugins": [{ "name": "tps-meter", "source": "./" }]
+}
