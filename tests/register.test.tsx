@@ -265,6 +265,107 @@ test('a narrow gutter gets the bare reading, too narrow draws nothing, and a new
   await full.unmount()
 })
 
+test('the turn average stays once the turn ends', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: 'thinking' }
+    await clock.sleep(2000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(900),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const idle = { ...BESIDE.props, isWorking: false }
+  const working = { ...BESIDE.props, isWorking: true }
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop', props: idle })
+  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+
+  await ui.redraw(working)
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = (async () => {
+    for await (const _chunk of stream) {
+      // drain
+    }
+    return await stream.result
+  })()
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(2000)
+  await done
+  expect((await ui.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
+
+  // The turn ends and the surface asks again with the idle props it asked
+  // with before the turn.
+  await $.turn.complete({
+    answer: 'done',
+    durationMs: 3000,
+    isAborted: false,
+    turnId: 't1',
+    reason: 'answer',
+  })
+  await ui.redraw(idle)
+  expect((await ui.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
+  await ui.unmount()
+})
+
+test('a three-column gutter rounds thousands to fit', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: 'thinking' }
+    await clock.sleep(1000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(1200),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = (async () => {
+    for await (const _chunk of stream) {
+      // drain
+    }
+    return await stream.result
+  })()
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(1000)
+  await done
+
+  const three = await $.ui.mount({
+    ...BESIDE,
+    surface: 'desktop',
+    props: { ...BESIDE.props, maxColumns: 3, isWorking: false },
+  })
+  expect((await three.findAll({ type: 'Text' })).map(row => row.text)).toEqual(['1k', 't/s'])
+  await three.unmount()
+})
+
 test('a subagent step is passed through and not counted', async ($, on) => {
   const clock = mock.clock(on, { now: 0 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))

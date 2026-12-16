@@ -90,6 +90,14 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('turn.complete', async ($, e, next) => {
+    // The cell's props return to their idle value when the turn ends. Have
+    // the surface drop cached answers for it, or the "nothing to show" it
+    // cached before the turn can be drawn instead of the turn average.
+    if (e.agentId === undefined) $.ui.invalidate('ui.render')
+    return next(e)
+  })
+
   on('turn.step', async function* ($, e, next) {
     if (e.agentId !== undefined) {
       return yield* next(e)
@@ -173,6 +181,8 @@ export const register: Register = on => {
     if (rawRate === null) return next(e)
 
     const value = formatRate(rawRate)
+    // A 3-column gutter cannot hold "1.2k"; round to whole thousands there.
+    const compact = rawRate >= 1000 ? `${Math.round(rawRate / 1000)}k` : value
     const primary = isLive ? `~${value} tok/s` : `avg ${value} tok/s`
     const bare = isLive ? primary : `${value} tok/s`
     let secondary: string | null = null
@@ -185,7 +195,6 @@ export const register: Register = on => {
 
     const fullWidth = Math.max(primary.length, secondary?.length ?? 0)
     const unit = cols >= 5 ? 'tok/s' : cols >= 3 ? 't/s' : ''
-    const plain = `${Math.round(rawRate)}`
     const { Box, Text } = $.ui.resolve(e)
 
     if (fullWidth <= cols) {
@@ -202,20 +211,11 @@ export const register: Register = on => {
     }
     if (primary.length <= cols) return <Text tabular>{primary}</Text>
     if (bare.length <= cols) return <Text tabular>{bare}</Text>
-    if (unit !== '' && value.length <= cols) {
+    const fitted = value.length <= cols ? value : compact.length <= cols ? compact : null
+    if (unit !== '' && fitted !== null) {
       return (
         <Box flexDirection="column" alignItems="flex-end">
-          <Text tabular>{value}</Text>
-          <Text dimColor tabular>
-            {unit}
-          </Text>
-        </Box>
-      )
-    }
-    if (unit !== '' && plain.length <= cols) {
-      return (
-        <Box flexDirection="column" alignItems="flex-end">
-          <Text tabular>{plain}</Text>
+          <Text tabular>{fitted}</Text>
           <Text dimColor tabular>
             {unit}
           </Text>
