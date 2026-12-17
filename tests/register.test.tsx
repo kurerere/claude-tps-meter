@@ -366,6 +366,51 @@ test('a three-column gutter rounds thousands to fit', async ($, on) => {
   await three.unmount()
 })
 
+test('draws only on the desktop surface', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: 'thinking' }
+    await clock.sleep(1000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(1200),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = (async () => {
+    for await (const _chunk of stream) {
+      // drain
+    }
+    return await stream.result
+  })()
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(1000)
+  await done
+
+  const terminal = await $.ui.mount({
+    ...BESIDE,
+    surface: 'terminal',
+    props: { ...BESIDE.props, isWorking: false },
+  })
+  expect(await terminal.find({ type: 'Text' })).toBeUndefined()
+  expect(await terminal.keepsBeneath()).toBe(true)
+  await terminal.unmount()
+})
+
 test('a subagent step is passed through and not counted', async ($, on) => {
   const clock = mock.clock(on, { now: 0 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))

@@ -168,7 +168,7 @@ export const register: Register = on => {
     }
   })
 
-  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+  on('ui.render', { component: 'BesidePrompt', surface: 'desktop' }, async ($, e, next) => {
     const state = await read($, snapshot)
     const live = e.props.isWorking ? state.live : null
     const avg = turnAverage(state.steps)
