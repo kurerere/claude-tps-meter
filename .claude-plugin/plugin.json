@@ -1,6 +1,6 @@
 {
   "name": "tps-meter",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Shows the model's decode speed (tok/s) while a reply streams and its turn average after the reply, measured the way the Claude Code status line measures it.",
   "types": "./types/index.d.ts"
 }
