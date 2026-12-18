@@ -5,11 +5,11 @@ import type { LiveRate, StepRate, TpsSnapshot } from '../types'
 
 const snapshot = atom(
   { plugin: 'tps-meter', key: 'snapshot' } as const,
-  { steps: [], live: null, turns: {} } as TpsSnapshot,
-  { shape: 'snapshot-2' },
+  { steps: [], live: null } as TpsSnapshot,
+  { shape: 'snapshot-3' },
 )
 
-const EMPTY: TpsSnapshot = { steps: [], live: null, turns: {} }
+const EMPTY: TpsSnapshot = { steps: [], live: null }
 const TICK_MS = 150
 
 // The status line's transcript analysis (Magpie's DecodeOf) drops bursts
@@ -71,10 +71,6 @@ function formatTtft(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 }
 
-function placedId(turnId: string): string {
-  return `turn-${turnId}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64)
-}
-
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await update($, snapshot, () => EMPTY)
@@ -95,19 +91,7 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) {
-      const state = await read($, snapshot)
-      const avg = turnAverage(state.steps)
-      if (avg !== null) {
-        const id = placedId(e.turnId)
-        const ttftMs = state.steps.at(-1)?.ttftMs ?? null
-        await update($, snapshot, s => ({
-          ...s,
-          turns: { ...s.turns, [id]: { avg, ttftMs } },
-        }))
-        await $.ui.place({ id })
-      }
-    }
+    if (e.agentId === undefined) $.ui.invalidate('ui.render')
     return next(e)
   })
 
@@ -182,63 +166,73 @@ export const register: Register = on => {
     }
   })
 
-  on('ui.render', { component: 'Spinner', surface: 'desktop' }, async ($, e, next) => {
+  on('ui.render', { component: 'BesidePrompt', surface: 'desktop' }, async ($, e, next) => {
     const state = await read($, snapshot)
-    const live = state.live
-    if (live === null || live.rate === null) return next(e)
+    const live = e.props.isWorking ? state.live : null
+    const avg = turnAverage(state.steps)
+    const last = state.steps.at(-1)
+    const ttft = last?.ttftMs ?? null
+    const room = e.props.floatColumns - 5
 
+    const isLive = live !== null && live.rate !== null
+    const rawRate = isLive ? live.rate : avg
+    if (rawRate === null) return next(e)
+
+    const value = formatRate(rawRate)
+    const primary = isLive ? `~${value} tok/s` : `avg ${value} tok/s`
+    const bare = isLive ? primary : `${value} tok/s`
+    const short = `${value} t/s`
+    let secondary: string | null = null
+    if (isLive) {
+      if (avg !== null) secondary = `avg ${formatRate(avg)} tok/s`
+      else if (live.ttftMs !== null) secondary = `TTFT: ${formatTtft(live.ttftMs)}`
+    } else if (ttft !== null) {
+      secondary = `TTFT: ${formatTtft(ttft)}`
+    }
+
+    const fullWidth = primary.length + (secondary === null ? 0 : 3 + secondary.length)
     const { Box, Text } = $.ui.resolve(e)
-    const words = e.props.message ?? e.props.word
-    const label = /(…|\.\.\.)$/.test(words) ? words : `${words}…`
-    const primary = `~${formatRate(live.rate)} tok/s`
-    const ttft = live.ttftMs === null ? null : `TTFT: ${formatTtft(live.ttftMs)}`
 
-    if (ttft !== null) {
+    if (secondary !== null && fullWidth <= room) {
       return (
-        <Box gap="sm">
-          <Text dimColor>{label}</Text>
+        <Box
+          position="absolute"
+          anchor="above"
+          right={1.2}
+          bottom={0.5}
+          borderStyle="round"
+          borderDimColor
+          backgroundColor="userMessageBackground"
+          paddingX="sm"
+          gap="sm"
+        >
           <Text tabular>{primary}</Text>
           <Text dimColor tabular>
-            {ttft}
+            {secondary}
           </Text>
         </Box>
       )
     }
+
+    let single: string | null = null
+    if (primary.length <= room) single = primary
+    else if (bare.length <= room) single = bare
+    else if (short.length <= room) single = short
+    if (single === null) return next(e)
+
     return (
-      <Box gap="sm">
-        <Text dimColor>{label}</Text>
-        <Text tabular>{primary}</Text>
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'Placed', surface: 'desktop' }, async ($, e, next) => {
-    if (e.props.plugin !== 'tps-meter') return next(e)
-    const state = await read($, snapshot)
-    const reading = state.turns[e.props.id]
-    if (reading === undefined) return next(e)
-
-    const { Box, Text } = $.ui.resolve(e)
-    const primary = `avg ${formatRate(reading.avg)} tok/s`
-    const ttft = reading.ttftMs === null ? null : `TTFT: ${formatTtft(reading.ttftMs)}`
-
-    if (ttft !== null) {
-      return (
-        <Box gap="sm">
-          <Text dimColor tabular>
-            {primary}
-          </Text>
-          <Text dimColor tabular>
-            {ttft}
-          </Text>
-        </Box>
-      )
-    }
-    return (
-      <Box gap="sm">
-        <Text dimColor tabular>
-          {primary}
-        </Text>
+      <Box
+        position="absolute"
+        anchor="above"
+        right={1.2}
+        bottom={0.5}
+        borderStyle="round"
+        borderDimColor
+        backgroundColor="userMessageBackground"
+        paddingX="sm"
+        gap="sm"
+      >
+        <Text tabular>{single}</Text>
       </Box>
     )
   })

@@ -1,23 +1,14 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On } from 'claude-code'
 
-const SPINNER = {
+const BESIDE = {
   plugin: 'tps-meter',
-  component: 'Spinner',
+  component: 'BesidePrompt',
   props: {
-    word: 'Working',
-    message: null,
-    suffix: '…',
-    mode: 'responding',
-  },
-} as const
-
-const PLACED = {
-  plugin: 'tps-meter',
-  component: 'Placed',
-  props: {
-    id: 'turn-t1',
-    plugin: 'tps-meter',
+    maxColumns: 0,
+    floatRows: 4,
+    floatColumns: 80,
+    isWorking: true,
+    view: {},
   },
 } as const
 
@@ -37,15 +28,6 @@ function usage(output: number) {
     cache_creation_input_tokens: 0,
     model: 'test-model',
   }
-}
-
-function registerPlaces(on: On) {
-  const placed: string[] = []
-  on('ui.place', (_, e) => {
-    placed.push(e.id)
-    return { value: { isPlaced: true, requestId: e.id } }
-  })
-  return placed
 }
 
 function stepHook(clock: ReturnType<typeof mock.clock>, script: StepScript[]) {
@@ -68,121 +50,99 @@ function stepHook(clock: ReturnType<typeof mock.clock>, script: StepScript[]) {
   }
 }
 
-async function drainStep(
-  stream: AsyncIterable<unknown> & { result: Promise<unknown> },
-) {
+function drain(stream: AsyncIterable<unknown> & { result: Promise<unknown> }) {
   return (async () => {
-    for await (const _chunk of stream) {
-      // drain
-    }
+    for await (const chunk of stream) void chunk
     return await stream.result
   })()
 }
 
-test('a step shows the live estimate in the spinner, then the placed row keeps the turn average and TTFT', async ($, on) => {
-  const clock = mock.clock(on, { now: 0 })
+test('a step shows the live estimate in a floating capsule, then the turn average and TTFT', async ($, on) => {
+  const clock = mock.clock(on, { now: 1000 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  const placed = registerPlaces(on)
-
-  const script: StepScript[] = [
+  on('turn.step', stepHook(clock, [
     { thinkAt: 1000, endAt: 3000, thinking: 'thinking...', text: 'answer', output: 900 },
-  ]
-  on('turn.step', stepHook(clock, script))
+  ]))
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await $.turn.start({ text: 'hi', turnId: 't1' })
-  const spinner = await $.ui.mount({ ...SPINNER, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
 
   const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
-  const done = drainStep(stream)
+  const done = drain(stream)
   await clock.settle()
-
-  expect(await spinner.keepsBeneath()).toBe(true)
-  expect(await spinner.find({ type: 'Text', text: /tok\/s/ })).toBeUndefined()
+  expect(await ui.keepsBeneath()).toBe(true)
 
   await clock.advance(1000)
   await clock.advance(1000)
-  expect((await spinner.find({ type: 'Text', text: 'Working…' }))?.text).toBe('Working…')
-  expect((await spinner.find({ type: 'Text', text: '~3 tok/s' }))?.text).toBe('~3 tok/s')
-  expect((await spinner.find({ type: 'Text', text: 'TTFT: 1.0s' }))?.text).toBe('TTFT: 1.0s')
-  expect(await spinner.keepsBeneath()).toBe(false)
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
+    '~3 tok/s',
+    'TTFT: 1.0s',
+  ])
+  expect((await ui.findAll({ type: 'Box' })).find(box => box.props.position === 'absolute')?.props).toMatchObject({
+    anchor: 'above',
+    right: 1.2,
+    bottom: 0.5,
+    borderStyle: 'round',
+    borderDimColor: true,
+    backgroundColor: 'userMessageBackground',
+    paddingX: 'sm',
+    gap: 'sm',
+  })
+  expect(await ui.keepsBeneath()).toBe(false)
 
   await clock.advance(1000)
   await done
-  await $.turn.complete({
-    answer: 'answer',
-    durationMs: 3000,
-    isAborted: false,
-    turnId: 't1',
-    reason: 'answer',
-  })
-  expect(placed).toEqual(['turn-t1'])
-  await spinner.unmount()
-
-  const row = await $.ui.mount({ ...PLACED, surface: 'desktop' })
-  expect((await row.findAll({ type: 'Text' })).map(item => item.text)).toEqual([
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
     'avg 450 tok/s',
     'TTFT: 1.0s',
   ])
-  await row.unmount()
+  expect(await ui.find({ type: 'Text', text: /^~/ })).toBeUndefined()
+  await ui.unmount()
 })
 
-test('the turn average spans its steps and its placed row carries the last step TTFT', async ($, on) => {
+test('the turn average spans its steps and TTFT is the last step', async ($, on) => {
   const clock = mock.clock(on, { now: 0 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  const placed = registerPlaces(on)
-
-  const script: StepScript[] = [
+  on('turn.step', stepHook(clock, [
     { thinkAt: 1000, endAt: 3000, thinking: 'a'.repeat(40), text: 'done', output: 900 },
     { thinkAt: 2000, endAt: 4000, thinking: 'b'.repeat(40), text: 'more', output: 1200 },
-  ]
-  on('turn.step', stepHook(clock, script))
+  ]))
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await $.turn.start({ text: 'hi', turnId: 't1' })
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
 
   async function runStep(index: number, advances: number[]) {
     const stream = $.turn.step({ turnId: 't1', index, model: 'test-model', messageCount: 1 })
-    const done = drainStep(stream)
+    const done = drain(stream)
     await clock.settle()
     for (const ms of advances) await clock.advance(ms)
     await done
   }
 
   await runStep(0, [1000, 2000])
-  await runStep(1, [2000, 2000])
-  await $.turn.complete({
-    answer: 'done',
-    durationMs: 4000,
-    isAborted: false,
-    turnId: 't1',
-    reason: 'answer',
-  })
-  expect(placed).toEqual(['turn-t1'])
+  expect((await ui.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
 
-  const row = await $.ui.mount({ ...PLACED, surface: 'desktop' })
-  expect((await row.findAll({ type: 'Text' })).map(item => item.text)).toEqual([
+  await runStep(1, [2000, 2000])
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
     'avg 525 tok/s',
     'TTFT: 2.0s',
   ])
-  await row.unmount()
+  await ui.unmount()
 })
 
-test('a burst shorter than the status line window is dropped and places no row', async ($, on) => {
+test('a burst shorter than the status line window is dropped', async ($, on) => {
   const clock = mock.clock(on, { now: 0 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  const placed = registerPlaces(on)
   on('turn.step', async function* (_, e) {
     await clock.sleep(50)
     yield { kind: 'thinking', index: 0, text: 'quick' }
@@ -201,199 +161,25 @@ test('a burst shorter than the status line window is dropped and places no row',
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await $.turn.start({ text: 'hi', turnId: 't1' })
-  const spinner = await $.ui.mount({ ...SPINNER, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
 
   const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
-  const done = drainStep(stream)
+  const done = drain(stream)
   await clock.settle()
   await clock.advance(50)
   await clock.advance(70)
   await done
-  await $.turn.complete({
-    answer: 'done',
-    durationMs: 120,
-    isAborted: false,
-    turnId: 't1',
-    reason: 'answer',
-  })
 
-  expect(placed).toEqual([])
-  expect(await spinner.find({ type: 'Text', text: /tok\/s/ })).toBeUndefined()
-  expect(await spinner.keepsBeneath()).toBe(true)
-  await spinner.unmount()
-
-  const row = await $.ui.mount({ ...PLACED, surface: 'desktop' })
-  expect(await row.find({ type: 'Text' })).toBeUndefined()
-  expect(await row.keepsBeneath()).toBe(true)
-  await row.unmount()
+  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+  expect(await ui.keepsBeneath()).toBe(true)
+  await ui.unmount()
 })
 
-test('each finished turn keeps its own reading for its placed row, and a new prompt starts over', async ($, on) => {
+test('a narrow floating capsule degrades to shorter readings, too narrow draws nothing, and a new prompt starts over', async ($, on) => {
   const clock = mock.clock(on, { now: 0 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  const placed = registerPlaces(on)
-
-  const script: StepScript[] = [
-    { thinkAt: 1000, endAt: 3000, thinking: 'thinking', text: 'done', output: 900 },
-    { thinkAt: 1000, endAt: 2000, thinking: 'thinking', text: 'done', output: 1200 },
-  ]
-  on('turn.step', stepHook(clock, script))
-
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
-  await $.turn.start({ text: 'hi', turnId: 't1' })
-  const s1 = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
-  const d1 = drainStep(s1)
-  await clock.settle()
-  await clock.advance(1000)
-  await clock.advance(2000)
-  await d1
-  await $.turn.complete({
-    answer: 'done',
-    durationMs: 3000,
-    isAborted: false,
-    turnId: 't1',
-    reason: 'answer',
-  })
-
-  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
-  await $.turn.start({ text: 'next', turnId: 't2' })
-  const firstRow = await $.ui.mount({ ...PLACED, surface: 'desktop' })
-  expect((await firstRow.findAll({ type: 'Text' })).map(item => item.text)).toEqual([
-    'avg 450 tok/s',
-    'TTFT: 1.0s',
-  ])
-  await firstRow.unmount()
-
-  const s2 = $.turn.step({ turnId: 't2', index: 0, model: 'test-model', messageCount: 1 })
-  const d2 = drainStep(s2)
-  await clock.settle()
-  await clock.advance(1000)
-  await clock.advance(1000)
-  await d2
-  await $.turn.complete({
-    answer: 'done',
-    durationMs: 2000,
-    isAborted: false,
-    turnId: 't2',
-    reason: 'answer',
-  })
-  expect(placed).toEqual(['turn-t1', 'turn-t2'])
-
-  const secondRow = await $.ui.mount({
-    ...PLACED,
-    surface: 'desktop',
-    props: { ...PLACED.props, id: 'turn-t2' },
-  })
-  expect((await secondRow.findAll({ type: 'Text' })).map(item => item.text)).toEqual([
-    'avg 1.2k tok/s',
-    'TTFT: 1.0s',
-  ])
-  await secondRow.unmount()
-
-  const stillFirst = await $.ui.mount({ ...PLACED, surface: 'desktop' })
-  expect((await stillFirst.findAll({ type: 'Text' })).map(item => item.text)).toEqual([
-    'avg 450 tok/s',
-    'TTFT: 1.0s',
-  ])
-  await stillFirst.unmount()
-})
-
-test('draws only on the desktop surface', async ($, on) => {
-  const clock = mock.clock(on, { now: 0 })
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  registerPlaces(on)
-  const script: StepScript[] = [
-    { thinkAt: 1000, endAt: 3000, thinking: 'thinking', text: 'done', output: 900 },
-  ]
-  on('turn.step', stepHook(clock, script))
-
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
-  await $.turn.start({ text: 'hi', turnId: 't1' })
-  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
-  const done = drainStep(stream)
-  await clock.settle()
-  await clock.advance(1000)
-  await clock.advance(2000)
-  await done
-  await $.turn.complete({
-    answer: 'done',
-    durationMs: 3000,
-    isAborted: false,
-    turnId: 't1',
-    reason: 'answer',
-  })
-
-  const terminalSpinner = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
-  expect(await terminalSpinner.find({ type: 'Text' })).toBeUndefined()
-  expect(await terminalSpinner.keepsBeneath()).toBe(true)
-  await terminalSpinner.unmount()
-
-  const terminalRow = await $.ui.mount({ ...PLACED, surface: 'terminal' })
-  expect(await terminalRow.find({ type: 'Text' })).toBeUndefined()
-  expect(await terminalRow.keepsBeneath()).toBe(true)
-  await terminalRow.unmount()
-})
-
-test("another plugin's placed row and an unknown id pass through", async ($, on) => {
-  const clock = mock.clock(on, { now: 0 })
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
-  registerPlaces(on)
-  const script: StepScript[] = [
-    { thinkAt: 1000, endAt: 3000, thinking: 'thinking', text: 'done', output: 900 },
-  ]
-  on('turn.step', stepHook(clock, script))
-
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
-  await $.turn.start({ text: 'hi', turnId: 't1' })
-  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
-  const done = drainStep(stream)
-  await clock.settle()
-  await clock.advance(1000)
-  await clock.advance(2000)
-  await done
-  await $.turn.complete({
-    answer: 'done',
-    durationMs: 3000,
-    isAborted: false,
-    turnId: 't1',
-    reason: 'answer',
-  })
-
-  const other = await $.ui.mount({
-    ...PLACED,
-    surface: 'desktop',
-    props: { ...PLACED.props, plugin: 'other-plugin' },
-  })
-  expect(await other.find({ type: 'Text' })).toBeUndefined()
-  expect(await other.keepsBeneath()).toBe(true)
-  await other.unmount()
-
-  const unknown = await $.ui.mount({
-    ...PLACED,
-    surface: 'desktop',
-    props: { ...PLACED.props, id: 'turn-missing' },
-  })
-  expect(await unknown.find({ type: 'Text' })).toBeUndefined()
-  expect(await unknown.keepsBeneath()).toBe(true)
-  await unknown.unmount()
-})
-
-test('a subagent step is passed through and not counted', async ($, on) => {
-  const clock = mock.clock(on, { now: 0 })
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  const placed = registerPlaces(on)
   on('turn.step', async function* (_, e) {
     await clock.sleep(1000)
     yield { kind: 'thinking', index: 0, text: 'thinking' }
@@ -410,7 +196,214 @@ test('a subagent step is passed through and not counted', async ($, on) => {
   })
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const spinner = await $.ui.mount({ ...SPINNER, surface: 'desktop' })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = drain(stream)
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(2000)
+  await done
+
+  const mountAt = (floatColumns: number) =>
+    $.ui.mount({
+      ...BESIDE,
+      surface: 'desktop',
+      props: { ...BESIDE.props, floatColumns },
+    })
+
+  const full = await mountAt(40)
+  expect((await full.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
+    'avg 450 tok/s',
+    'TTFT: 1.0s',
+  ])
+  await full.unmount()
+
+  const primaryOnly = await mountAt(25)
+  expect((await primaryOnly.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
+    'avg 450 tok/s',
+  ])
+  await primaryOnly.unmount()
+
+  const bare = await mountAt(15)
+  expect((await bare.findAll({ type: 'Text' })).map(row => row.text)).toEqual(['450 tok/s'])
+  await bare.unmount()
+
+  const short = await mountAt(12)
+  expect((await short.findAll({ type: 'Text' })).map(row => row.text)).toEqual(['450 t/s'])
+  await short.unmount()
+
+  const none = await mountAt(10)
+  expect(await none.find({ type: 'Text' })).toBeUndefined()
+  expect(await none.keepsBeneath()).toBe(true)
+  await none.unmount()
+
+  const live = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
+  expect((await live.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
+  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
+  expect(await live.find({ type: 'Text' })).toBeUndefined()
+  expect(await live.keepsBeneath()).toBe(true)
+  await live.unmount()
+})
+
+test('the turn average stays once the turn ends', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: 'thinking' }
+    await clock.sleep(2000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(900),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const idle = { ...BESIDE.props, isWorking: false }
+  const working = { ...BESIDE.props, isWorking: true }
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop', props: idle })
+  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+
+  await ui.redraw(working)
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = drain(stream)
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(2000)
+  await done
+  expect((await ui.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
+
+  await $.turn.complete({
+    answer: 'done',
+    durationMs: 3000,
+    isAborted: false,
+    turnId: 't1',
+    reason: 'answer',
+  })
+  await ui.redraw(idle)
+  expect((await ui.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
+  await ui.unmount()
+})
+
+test('a narrow capsule shortens a thousands reading to fit', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: 'thinking' }
+    await clock.sleep(1000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(1200),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = drain(stream)
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(1000)
+  await done
+
+  const full = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
+  expect((await full.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
+    'avg 1.2k tok/s',
+    'TTFT: 1.0s',
+  ])
+  await full.unmount()
+
+  const bare = await $.ui.mount({
+    ...BESIDE,
+    surface: 'desktop',
+    props: { ...BESIDE.props, floatColumns: 18 },
+  })
+  expect((await bare.findAll({ type: 'Text' })).map(row => row.text)).toEqual(['1.2k tok/s'])
+  await bare.unmount()
+
+  const short = await $.ui.mount({
+    ...BESIDE,
+    surface: 'desktop',
+    props: { ...BESIDE.props, floatColumns: 14 },
+  })
+  expect((await short.findAll({ type: 'Text' })).map(row => row.text)).toEqual(['1.2k t/s'])
+  await short.unmount()
+
+  const none = await $.ui.mount({
+    ...BESIDE,
+    surface: 'desktop',
+    props: { ...BESIDE.props, floatColumns: 12 },
+  })
+  expect(await none.find({ type: 'Text' })).toBeUndefined()
+  expect(await none.keepsBeneath()).toBe(true)
+  await none.unmount()
+})
+
+test('draws only on the desktop surface', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', stepHook(clock, [
+    { thinkAt: 1000, endAt: 3000, thinking: 'thinking', text: 'done', output: 900 },
+  ]))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = drain(stream)
+  await clock.settle()
+  await clock.advance(1000)
+  await clock.advance(2000)
+  await done
+
+  const terminal = await $.ui.mount({ ...BESIDE, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text' })).toBeUndefined()
+  expect(await terminal.keepsBeneath()).toBe(true)
+  await terminal.unmount()
+})
+
+test('a subagent step is passed through and not counted', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: 'thinking' }
+    await clock.sleep(2000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(900),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
 
   const stream = $.turn.step({
     turnId: 't1',
@@ -429,8 +422,7 @@ test('a subagent step is passed through and not counted', async ($, on) => {
   await done
 
   expect(chunks).toHaveLength(2)
-  expect(placed).toEqual([])
-  expect(await spinner.find({ type: 'Text', text: /tok\/s/ })).toBeUndefined()
-  expect(await spinner.keepsBeneath()).toBe(true)
-  await spinner.unmount()
+  expect(await ui.find({ type: 'Text', text: /tok\/s/ })).toBeUndefined()
+  expect(await ui.keepsBeneath()).toBe(true)
+  await ui.unmount()
 })

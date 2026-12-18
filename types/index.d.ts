@@ -22,22 +22,12 @@ export type LiveRate = {
   ttftMs: number | null
 }
 
-/** The reading kept for a finished turn's placed row. */
-export type TurnReading = {
-  /** Turn average in tok/s, as the status line computes it. */
-  avg: number
-  /** Time to the first thinking token of the last step in milliseconds; null when it had no thinking. */
-  ttftMs: number | null
-}
-
 /** What the meter holds for the session. */
 export type TpsSnapshot = {
   /** Answered requests of the current turn, main conversation only. */
   steps: StepRate[]
   /** The request in flight, or null when none streams. */
   live: LiveRate | null
-  /** Finished turns by the placed row id, for the rows left in the transcript. */
-  turns: Record<string, TurnReading>
 }
 
 declare module 'claude-code' {
