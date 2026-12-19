@@ -1,6 +1,6 @@
 {
   "name": "tps-meter",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Shows the model's decode speed (tok/s) in a floating capsule above the prompt, measured the way the Claude Code status line measures it.",
   "types": "./types/index.d.ts"
 }
