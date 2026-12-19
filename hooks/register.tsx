@@ -22,9 +22,16 @@ const MAX_DECODE_SPEED = 10000
 function estimateTokens(text: string): number {
   let ascii = 0
   let other = 0
-  for (const ch of text) {
-    if ((ch.codePointAt(0) ?? 0) < 128) ascii += 1
-    else other += 1
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 128) ascii += 1
+    else {
+      other += 1
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      }
+    }
   }
   return ascii / 3.8 + other / 1.4
 }

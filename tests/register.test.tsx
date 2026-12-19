@@ -426,3 +426,50 @@ test('a subagent step is passed through and not counted', async ($, on) => {
   expect(await ui.keepsBeneath()).toBe(true)
   await ui.unmount()
 })
+
+test('the live estimate counts non-ascii text by code point', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(1000)
+    yield { kind: 'thinking', index: 0, text: '你好世界你好世界你好世界你好😀😀😀😀😀😀😀' }
+    await clock.sleep(2000)
+    yield { kind: 'text', index: 0, text: 'done' }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'done',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(900),
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const ui = await $.ui.mount({ ...BESIDE, surface: 'desktop' })
+
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'test-model', messageCount: 1 })
+  const done = (async () => {
+    for await (const _chunk of stream) {
+      // drain
+    }
+    return await stream.result
+  })()
+  await clock.settle()
+
+  // The thinking chunk is 21 non-ascii code points -> 15 estimated tokens.
+  // The last tick before t=2000 ran at a 950ms window: 15 / 0.95 ~= 16 tok/s.
+  await clock.advance(1000)
+  await clock.advance(1000)
+  expect((await ui.find({ type: 'Text', text: '~16 tok/s' }))?.text).toBe('~16 tok/s')
+  expect((await ui.find({ type: 'Text', text: 'TTFT: 1.0s' }))?.text).toBe('TTFT: 1.0s')
+
+  await clock.advance(1000)
+  await done
+  expect((await ui.find({ type: 'Text', text: 'avg 450 tok/s' }))?.text).toBe('avg 450 tok/s')
+  await ui.unmount()
+})
